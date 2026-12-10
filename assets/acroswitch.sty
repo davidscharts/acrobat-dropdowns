@@ -1,0 +1,466 @@
+% acroswitch.sty: dropdown menus that switch a table or figure between specifications, in place, on one PDF page
+% each combination of menu choices is one PDF layer (ocgx2), all layers stacked at the same spot, only the first on at opening
+% each menu is a non-editable Acrobat combo box; on a pick, its JavaScript reads every menu of the switch and turns on the
+% one layer that matches
+% works in Adobe Acrobat and Acrobat Reader; other viewers (Overleaf's preview, browsers, Preview, SumatraPDF) show the
+% first option of every menu at best
+% the layer names (<label>-<i1>-<i2>-...), layer ids (<label>L<i1>x<i2>...), field names (<label>A, <label>B, ...) and the
+% JavaScript are the ones the R builder write_ocg_switch() writes (2026-11-18 on), so one checker reads both
+%
+% usage (beamer loads hyperref; in other classes load hyperref before this package):
+%   \usepackage{acroswitch}
+%   \begin{acroswitch}{tabmain}                        % label: letters only, one per switch in the document
+%     \asmenu{Sample}{full = Full sample, girls = Girls only, boys = Boys only}
+%     \asmenu{Standard errors}{school = Clustered by school, robust = Robust}
+%     \asfiles{tables/tabmain}                         % state files tables/tabmain__<key1>__<key2>.tex
+%   \end{acroswitch}
+% the first option of every menu is the baseline, the layer shown when the file opens
+% \asbody{...} replaces \asfiles: the content of every state, with \askey{n} and \aslabel{n} for menu n's shown option
+% \asheader{...}: a line above the menus that changes with the state (same \askey, \aslabel)
+% options: \begin{acroswitch}[menus=left, break before={3}]{label}, or \acroswitchsetup{...} for the whole document
+
+\NeedsTeXFormat{LaTeX2e}[2021/11/15]
+\ProvidesExplPackage{acroswitch}{2026-12-08}{1.0}{Acrobat dropdowns that switch PDF layers}
+\RequirePackage{ocgx2}
+\RequirePackage{xcolor}
+
+\definecolor{acroswitchgray}{RGB}{100,100,100}
+
+% ── messages ─────────────────────────────────────────────────────────────────────────────────────────────────────
+\msg_new:nnn { acroswitch } { no-hyperref }
+  { acroswitch~needs~hyperref~for~its~menus.~Beamer~loads~it;~in~other~classes~load~hyperref~before~acroswitch. }
+\msg_new:nnn { acroswitch } { bad-label }
+  { Switch~label~'#1'~must~be~letters~only:~it~names~the~Acrobat~fields~and~the~PDF~layers. }
+\msg_new:nnn { acroswitch } { used-label }
+  { Switch~label~'#1'~is~used~on~page~#2~and~again~on~page~#3.~Acrobat~fields~with~one~name~share~one~value,~so~each~switch~needs~its~own~label,~and~a~switch~frame~cannot~have~overlays~(pause,~only,~uncover). }
+\msg_new:nnn { acroswitch } { bad-key }
+  { Option~key~'#1'~in~menu~'#2':~use~letters~and~digits~only,~since~the~keys~name~the~state~files. }
+\msg_new:nnn { acroswitch } { bad-option-label }
+  { Option~label~'#1'~in~menu~'#2':~Acrobat~shows~it~as~plain~text,~so~use~ASCII~letters,~digits,~spaces~and~.~:~;~-~+~(~)~/~!~?~*~<~>~[~]~|~@~only~(no~commas,~quotes,~equals~signs,~accents~or~TeX~commands;~write~Canton,~not~Cant\iow_char:N\\'on). }
+\msg_new:nnn { acroswitch } { no-value }
+  { Option~'#1'~in~menu~'#2'~has~no~label:~write~key~=~Label. }
+\msg_new:nnn { acroswitch } { duplicate }
+  { Menu~'#2'~lists~'#1'~twice. }
+\msg_new:nnn { acroswitch } { one-option }
+  { Menu~'#1'~needs~at~least~two~options. }
+\msg_new:nnn { acroswitch } { no-menu }
+  { Switch~'#1'~has~no~\iow_char:N\\asmenu. }
+\msg_new:nnn { acroswitch } { too-many-menus }
+  { Switch~'#1'~has~more~than~26~menus. }
+\msg_new:nnn { acroswitch } { no-content }
+  { Switch~'#1'~needs~\iow_char:N\\asfiles\{<prefix>\}~or~\iow_char:N\\asbody\{<content>\}. }
+\msg_new:nnn { acroswitch } { missing-file }
+  { State~file~'#1'~not~found.~Each~state~needs~a~file~<prefix>__<key~of~menu~1>__<key~of~menu~2>...tex,~keys~in~menu~order. }
+\msg_new:nnn { acroswitch } { many-states }
+  { Switch~'#1'~has~#2~states.~Past~about~#3~the~PDF~gets~slow~to~compile~and~to~open:~move~a~choice~into~the~table's~columns. }
+\msg_new:nnn { acroswitch } { outside }
+  { \iow_char:N\\#1~belongs~inside~\iow_char:N\\begin\{acroswitch\}. }
+
+% ── settings ─────────────────────────────────────────────────────────────────────────────────────────────────────
+% the field sizes keep the menus small so the table keeps the height (lessons.md, 4): 4pt text in 0.22 cm fields, 0.068 cm of width per
+% character of the longest option plus 0.35 cm, labels at 4.5pt whatever the deck's font size
+\tl_new:N \l__acroswitch_menus_tl
+\tl_new:N \l__acroswitch_leftw_tl
+\tl_new:N \l__acroswitch_charsize_tl
+\tl_new:N \l__acroswitch_height_tl
+\dim_new:N \l__acroswitch_charw_dim
+\dim_new:N \l__acroswitch_pad_dim
+\tl_new:N \l__acroswitch_border_tl
+\tl_new:N \l__acroswitch_background_tl
+\tl_new:N \l__acroswitch_labelfont_tl
+\tl_new:N \l__acroswitch_labelcolour_tl
+\clist_new:N \l__acroswitch_break_clist
+\int_new:N \l__acroswitch_maxstates_int
+\keys_define:nn { acroswitch }
+  {
+    menus .choices:nn = { top , left } { \tl_set_eq:NN \l__acroswitch_menus_tl \l_keys_choice_tl } ,
+    menus .initial:n = top ,
+    left~width .tl_set:N = \l__acroswitch_leftw_tl ,
+    left~width .initial:n = { 0.25\linewidth } ,
+    font~size .tl_set:N = \l__acroswitch_charsize_tl ,
+    font~size .initial:n = 4pt ,
+    field~height .tl_set:N = \l__acroswitch_height_tl ,
+    field~height .initial:n = 0.22cm ,
+    char~width .dim_set:N = \l__acroswitch_charw_dim ,
+    char~width .initial:n = 0.068cm ,
+    padding .dim_set:N = \l__acroswitch_pad_dim ,
+    padding .initial:n = 0.35cm ,
+    border .tl_set:N = \l__acroswitch_border_tl ,
+    border .initial:n = { 0~0.2~0.63 } ,
+    background .tl_set:N = \l__acroswitch_background_tl ,
+    background .initial:n = { 1~1~1 } ,
+    label~font .tl_set:N = \l__acroswitch_labelfont_tl ,
+    label~font .initial:n = { \fontsize{4.5}{5.5}\selectfont } ,
+    label~colour .tl_set:N = \l__acroswitch_labelcolour_tl ,
+    label~colour .initial:n = acroswitchgray ,
+    label~color .meta:n = { label~colour = {#1} } ,
+    break~before .clist_set:N = \l__acroswitch_break_clist ,
+    break~before .initial:n = { } ,
+    max~states .int_set:N = \l__acroswitch_maxstates_int ,
+    max~states .initial:n = 128 ,
+  }
+\NewDocumentCommand \acroswitchsetup { m } { \keys_set:nn { acroswitch } {#1} }
+
+% ── variables ────────────────────────────────────────────────────────────────────────────────────────────────────
+\tl_new:N \l__acroswitch_label_tl
+\tl_new:N \l__acroswitch_mname_tl
+\tl_new:N \l__acroswitch_d_tl
+\tl_new:N \l__acroswitch_files_tl
+\tl_new:N \l__acroswitch_body_tl
+\tl_new:N \l__acroswitch_header_tl
+\tl_new:N \l__acroswitch_part_tl
+\tl_new:N \l__acroswitch_ctl_tl
+\tl_new:N \l__acroswitch_js_tl
+\tl_new:N \l__acroswitch_jsL_tl
+\tl_new:N \l__acroswitch_lname_tl
+\tl_new:N \l__acroswitch_lid_tl
+\tl_new:N \l__acroswitch_vis_tl
+\tl_new:N \l__acroswitch_path_tl
+\str_new:N \l__acroswitch_key_str
+\str_new:N \l__acroswitch_lab_str
+\seq_new:N \l__acroswitch_tmp_seq
+\int_new:N \l__acroswitch_nmenus_int
+\int_new:N \l__acroswitch_nstates_int
+\int_new:N \l__acroswitch_cur_int
+\int_new:N \l__acroswitch_r_int
+\int_new:N \l__acroswitch_i_int
+\int_new:N \l__acroswitch_max_int
+\bool_new:N \l__acroswitch_inside_bool
+\bool_new:N \l__acroswitch_multi_bool
+\prop_new:N \g__acroswitch_used_prop
+\box_new:N \l__acroswitch_fit_box
+\fp_new:N \l__acroswitch_s_fp
+
+\AtBeginDocument { \cs_if_exist:NF \ChoiceMenu { \msg_error:nn { acroswitch } { no-hyperref } } }
+
+% ── the user commands ────────────────────────────────────────────────────────────────────────────────────────────
+\NewDocumentEnvironment { acroswitch } { O{} m }
+  {
+    \keys_set:nn { acroswitch } {#1}
+    \tl_set:Nn \l__acroswitch_label_tl {#2}
+    \int_zero:N \l__acroswitch_nmenus_int
+    \tl_clear:N \l__acroswitch_files_tl
+    \tl_clear:N \l__acroswitch_body_tl
+    \tl_clear:N \l__acroswitch_header_tl
+    \bool_set_true:N \l__acroswitch_inside_bool
+  }
+  { \__acroswitch_finish: }
+
+\NewDocumentCommand \asmenu { m m }
+  { \__acroswitch_check_inside:n { asmenu } \__acroswitch_add_menu:nn {#1} {#2} \ignorespaces }
+\NewDocumentCommand \asfiles { m }
+  { \__acroswitch_check_inside:n { asfiles } \tl_set:Nn \l__acroswitch_files_tl {#1} \ignorespaces }
+\NewDocumentCommand \asbody { +m }
+  { \__acroswitch_check_inside:n { asbody } \tl_set:Nn \l__acroswitch_body_tl {#1} \ignorespaces }
+\NewDocumentCommand \asheader { +m }
+  { \__acroswitch_check_inside:n { asheader } \tl_set:Nn \l__acroswitch_header_tl {#1} \ignorespaces }
+% the key and the label of menu n's option in the state being drawn; expandable, so \askey works inside \input and \ifthenelse
+\cs_new:Npn \askey #1 { \tl_use:c { l__acroswitch_key_ \int_eval:n {#1} _tl } }
+\cs_new:Npn \aslabel #1 { \tl_use:c { l__acroswitch_shown_ \int_eval:n {#1} _tl } }
+
+% scale content down to at most #1 wide and #2 tall, never up; \specfit is the name the R builder's tables call
+\NewDocumentCommand \asfit { m m +m }
+  {
+    % start the paragraph first: a box set down in vertical mode ignores \centering (graphicx's \scalebox does the same)
+    \mode_leave_vertical:
+    \hbox_set:Nn \l__acroswitch_fit_box {#3}
+    \bool_lazy_or:nnTF
+      { \dim_compare_p:nNn { \box_wd:N \l__acroswitch_fit_box } = { 0pt } }
+      { \dim_compare_p:nNn { \box_ht:N \l__acroswitch_fit_box + \box_dp:N \l__acroswitch_fit_box } = { 0pt } }
+      { \box_use:N \l__acroswitch_fit_box }
+      {
+        \fp_set:Nn \l__acroswitch_s_fp
+          {
+            min ( 1 ,
+              \dim_to_fp:n {#1} / \dim_to_fp:n { \box_wd:N \l__acroswitch_fit_box } ,
+              \dim_to_fp:n {#2} / \dim_to_fp:n { \box_ht:N \l__acroswitch_fit_box + \box_dp:N \l__acroswitch_fit_box } )
+          }
+        \box_scale:Nnn \l__acroswitch_fit_box { \fp_use:N \l__acroswitch_s_fp } { \fp_use:N \l__acroswitch_s_fp }
+        \box_use:N \l__acroswitch_fit_box
+      }
+  }
+\providecommand \specfit { \asfit }
+
+\cs_new_protected:Npn \__acroswitch_check_inside:n #1
+  { \bool_if:NF \l__acroswitch_inside_bool { \msg_error:nnn { acroswitch } { outside } {#1} } }
+
+% ── reading the menus ────────────────────────────────────────────────────────────────────────────────────────────
+% each menu n keeps its name, its keys and its labels; keys and labels are stored as strings, so an active character
+% (a babel shorthand) cannot reach the JavaScript
+\cs_new_protected:Npn \__acroswitch_add_menu:nn #1#2
+  {
+    \int_incr:N \l__acroswitch_nmenus_int
+    \tl_set:Nx \l__acroswitch_d_tl { \int_use:N \l__acroswitch_nmenus_int }
+    \tl_set:Nn \l__acroswitch_mname_tl {#1}
+    \tl_clear_new:c { l__acroswitch_name_ \l__acroswitch_d_tl _tl }
+    \tl_set:cn { l__acroswitch_name_ \l__acroswitch_d_tl _tl } {#1}
+    \seq_clear_new:c { l__acroswitch_keys_ \l__acroswitch_d_tl _seq }
+    \seq_clear_new:c { l__acroswitch_labels_ \l__acroswitch_d_tl _seq }
+    \tl_clear_new:c { l__acroswitch_key_ \l__acroswitch_d_tl _tl }
+    \tl_clear_new:c { l__acroswitch_shown_ \l__acroswitch_d_tl _tl }
+    \keyval_parse:nnn { \__acroswitch_no_value:n } { \__acroswitch_add_option:nn } {#2}
+    \int_compare:nNnT { \seq_count:c { l__acroswitch_keys_ \l__acroswitch_d_tl _seq } } < { 2 }
+      { \msg_error:nnx { acroswitch } { one-option } { \tl_to_str:n {#1} } }
+  }
+\cs_new_protected:Npn \__acroswitch_no_value:n #1
+  { \msg_error:nnxx { acroswitch } { no-value } { \tl_to_str:n {#1} } { \tl_to_str:N \l__acroswitch_mname_tl } }
+\cs_new_protected:Npn \__acroswitch_add_option:nn #1#2
+  {
+    \str_set:Nn \l__acroswitch_key_str {#1}
+    \str_set:Nn \l__acroswitch_lab_str {#2}
+    \exp_args:NnV \regex_match:nnF { \A [A-Za-z0-9]+ \Z } \l__acroswitch_key_str
+      { \msg_error:nnxx { acroswitch } { bad-key } { \l__acroswitch_key_str } { \tl_to_str:N \l__acroswitch_mname_tl } }
+    \exp_args:NnV \regex_match:nnF { \A [A-Za-z0-9\x{20}\.\:\;\-\+\(\)\/\!\?\*\<\>\[\]\|\@]+ \Z } \l__acroswitch_lab_str
+      { \msg_error:nnxx { acroswitch } { bad-option-label } { \l__acroswitch_lab_str } { \tl_to_str:N \l__acroswitch_mname_tl } }
+    \seq_set_eq:Nc \l__acroswitch_tmp_seq { l__acroswitch_keys_ \l__acroswitch_d_tl _seq }
+    \seq_if_in:NVT \l__acroswitch_tmp_seq \l__acroswitch_key_str
+      { \msg_error:nnxx { acroswitch } { duplicate } { \l__acroswitch_key_str } { \tl_to_str:N \l__acroswitch_mname_tl } }
+    \seq_set_eq:Nc \l__acroswitch_tmp_seq { l__acroswitch_labels_ \l__acroswitch_d_tl _seq }
+    \seq_if_in:NVT \l__acroswitch_tmp_seq \l__acroswitch_lab_str
+      { \msg_error:nnxx { acroswitch } { duplicate } { \l__acroswitch_lab_str } { \tl_to_str:N \l__acroswitch_mname_tl } }
+    \seq_put_right:cV { l__acroswitch_keys_ \l__acroswitch_d_tl _seq } \l__acroswitch_key_str
+    \seq_put_right:cV { l__acroswitch_labels_ \l__acroswitch_d_tl _seq } \l__acroswitch_lab_str
+  }
+
+% ── the JavaScript of the menus ──────────────────────────────────────────────────────────────────────────────────
+% L holds every menu's labels; menu i's script takes the picked value for i and the current value of every other menu,
+% maps each to its position (1-based), and turns on the layer <label>-<i1>-<i2>-... and off every other layer of this switch
+\cs_new_protected:Npn \__acroswitch_make_jsL:
+  {
+    \tl_set:Nn \l__acroswitch_jsL_tl { [ }
+    \int_step_function:nN { \l__acroswitch_nmenus_int } \__acroswitch_jsL_add:n
+    \tl_put_right:Nn \l__acroswitch_jsL_tl { ] }
+  }
+\cs_new_protected:Npn \__acroswitch_jsL_add:n #1
+  {
+    \int_compare:nNnF {#1} = { 1 } { \tl_put_right:Nn \l__acroswitch_jsL_tl { , } }
+    \tl_put_right:Nn \l__acroswitch_jsL_tl { [ }
+    \seq_set_eq:Nc \l__acroswitch_tmp_seq { l__acroswitch_labels_ #1 _seq }
+    \seq_map_indexed_inline:Nn \l__acroswitch_tmp_seq
+      {
+        \int_compare:nNnF {##1} = { 1 } { \tl_put_right:Nn \l__acroswitch_jsL_tl { , } }
+        \tl_put_right:Nn \l__acroswitch_jsL_tl { ' ##2 ' }
+      }
+    \tl_put_right:Nn \l__acroswitch_jsL_tl { ] }
+  }
+\cs_new:Npn \__acroswitch_js_v_item:n #1
+  {
+    \int_compare:nNnF {#1} = { 1 } { , }
+    \int_compare:nNnTF {#1} = { \l__acroswitch_cur_int }
+      { ix( \int_eval:n { #1 - 1 } ,event.value) }
+      { ix( \int_eval:n { #1 - 1 } ,this.getField(' \l__acroswitch_label_tl \int_to_Alph:n {#1} ').value) }
+  }
+\cs_new_protected:Npn \__acroswitch_make_js:n #1
+  {
+    \int_set:Nn \l__acroswitch_cur_int {#1}
+    \tl_set:Nx \l__acroswitch_js_tl
+      {
+        var~L= \l__acroswitch_jsL_tl ;~
+        function~ix(d,x){for(var~k=0;k<L[d].length;k++){if(L[d][k]==x){return~k+1;}}~return~0;}~
+        var~v=[ \int_step_function:nN { \l__acroswitch_nmenus_int } \__acroswitch_js_v_item:n ];~
+        var~w=' \l__acroswitch_label_tl -'+v.join('-');~
+        var~o=this.getOCGs(this.pageNum);~
+        if(o!=null){for(var~j=0;j<o.length;j++){var~n=o[j].name;~
+        if(n.indexOf(' \l__acroswitch_label_tl -')==0){o[j].state=(n==w);}}}
+      }
+  }
+
+% ── the menus on the page ────────────────────────────────────────────────────────────────────────────────────────
+% one non-editable combo box per menu, committed on every pick; the field is as wide as the longest option
+\cs_new_protected:Npn \__acroswitch_choicemenu:n #1
+  {
+    \__acroswitch_make_js:n {#1}
+    \seq_set_eq:Nc \l__acroswitch_tmp_seq { l__acroswitch_labels_ #1 _seq }
+    \int_zero:N \l__acroswitch_max_int
+    \seq_map_inline:Nn \l__acroswitch_tmp_seq
+      { \int_set:Nn \l__acroswitch_max_int { \int_max:nn { \l__acroswitch_max_int } { \str_count:n {##1} } } }
+    \use:x
+      {
+        \exp_not:N \ChoiceMenu
+          [
+            combo , edit=false , sort=false ,
+            name = \l__acroswitch_label_tl \int_to_Alph:n {#1} ,
+            default = { \seq_item:Nn \l__acroswitch_tmp_seq { 1 } } ,
+            width = \dim_eval:n { \l__acroswitch_charw_dim * \l__acroswitch_max_int + \l__acroswitch_pad_dim } ,
+            height = \l__acroswitch_height_tl ,
+            charsize = \l__acroswitch_charsize_tl ,
+            bordercolor = { \l__acroswitch_border_tl } ,
+            backgroundcolor = { \l__acroswitch_background_tl } ,
+            commitonselchange ,
+            validate = { \l__acroswitch_js_tl }
+          ]
+          { }
+          { \seq_use:Nn \l__acroswitch_tmp_seq { , } }
+      }
+  }
+% a menu: its name in grey, then the combo box beside it (top) or under it (left)
+\cs_new_protected:Npn \__acroswitch_control:n #1
+  {
+    \begin{tabular}[t]{@{}l@{}}
+      { \color { \l__acroswitch_labelcolour_tl } \tl_use:c { l__acroswitch_name_ #1 _tl } : }
+      \str_if_eq:VnTF \l__acroswitch_menus_tl { left } { \\ } { \nobreakspace }
+      \__acroswitch_choicemenu:n {#1}
+    \end{tabular}
+  }
+% the row of menus is built as a token list first: a loop must not run across the cells of a tabular, since each cell is a group
+\cs_new_protected:Npn \__acroswitch_ctl_add:n #1
+  {
+    \int_compare:nNnF {#1} = { 1 }
+      {
+        \str_if_eq:VnTF \l__acroswitch_menus_tl { left }
+          { \tl_put_right:Nn \l__acroswitch_ctl_tl { \\[4pt] } }
+          {
+            \clist_if_in:NnTF \l__acroswitch_break_clist {#1}
+              {
+                \tl_put_right:Nn \l__acroswitch_ctl_tl { \\[1pt] }
+                \bool_set_true:N \l__acroswitch_multi_bool
+              }
+              { \tl_put_right:Nn \l__acroswitch_ctl_tl { \quad } }
+          }
+      }
+    \tl_put_right:Nn \l__acroswitch_ctl_tl { \__acroswitch_control:n {#1} }
+  }
+\cs_new_protected:Npn \__acroswitch_controls:
+  {
+    \tl_clear:N \l__acroswitch_ctl_tl
+    \bool_set_false:N \l__acroswitch_multi_bool
+    \int_step_function:nN { \l__acroswitch_nmenus_int } \__acroswitch_ctl_add:n
+    \str_if_eq:VnT \l__acroswitch_menus_tl { left } { \bool_set_true:N \l__acroswitch_multi_bool }
+    {
+      \l__acroswitch_labelfont_tl
+      \begin{Form}
+        \bool_if:NTF \l__acroswitch_multi_bool
+          {
+            \str_if_eq:VnTF \l__acroswitch_menus_tl { left }
+              { \begin{tabular}[t]{@{}l@{}} \tl_use:N \l__acroswitch_ctl_tl \end{tabular} }
+              { \begin{tabular}[t]{@{}r@{}} \tl_use:N \l__acroswitch_ctl_tl \end{tabular} }
+          }
+          { \tl_use:N \l__acroswitch_ctl_tl }
+      \end{Form}
+    }
+  }
+
+% ── the layers ───────────────────────────────────────────────────────────────────────────────────────────────────
+% state s (0-based) sets every menu's option position, the first menu varying fastest, so state 0 is every menu's first
+% option (the baseline) and the order matches R's expand.grid
+\cs_new_protected:Npn \__acroswitch_state_menu:n #1
+  {
+    \seq_set_eq:Nc \l__acroswitch_tmp_seq { l__acroswitch_keys_ #1 _seq }
+    \int_set:Nn \l__acroswitch_i_int
+      { \int_mod:nn { \l__acroswitch_r_int } { \seq_count:N \l__acroswitch_tmp_seq } + 1 }
+    \int_set:Nn \l__acroswitch_r_int
+      { \int_div_truncate:nn { \l__acroswitch_r_int } { \seq_count:N \l__acroswitch_tmp_seq } }
+    \tl_put_right:Nx \l__acroswitch_lname_tl { - \int_use:N \l__acroswitch_i_int }
+    \tl_put_right:Nx \l__acroswitch_lid_tl
+      { \int_compare:nNnF {#1} = { 1 } { x } \int_use:N \l__acroswitch_i_int }
+    \tl_set:cx { l__acroswitch_key_ #1 _tl } { \seq_item:Nn \l__acroswitch_tmp_seq { \l__acroswitch_i_int } }
+    \tl_put_right:Nx \l__acroswitch_path_tl { __ \seq_item:Nn \l__acroswitch_tmp_seq { \l__acroswitch_i_int } }
+    \seq_set_eq:Nc \l__acroswitch_tmp_seq { l__acroswitch_labels_ #1 _seq }
+    \tl_set:cx { l__acroswitch_shown_ #1 _tl } { \seq_item:Nn \l__acroswitch_tmp_seq { \l__acroswitch_i_int } }
+  }
+\cs_new_protected:Npn \__acroswitch_set_state:n #1
+  {
+    \int_set:Nn \l__acroswitch_r_int {#1}
+    \tl_set_eq:NN \l__acroswitch_lname_tl \l__acroswitch_label_tl
+    \tl_set:Nx \l__acroswitch_lid_tl { \l__acroswitch_label_tl L }
+    \tl_set_eq:NN \l__acroswitch_path_tl \l__acroswitch_files_tl
+    \int_step_function:nN { \l__acroswitch_nmenus_int } \__acroswitch_state_menu:n
+    \tl_set:Nx \l__acroswitch_vis_tl { \int_compare:nNnTF {#1} = { 0 } { 1 } { 0 } }
+  }
+% one layer: a zero-width box, so every layer starts at the same point; the stack sits in a full-width box (a zero-width
+% layer on a centred line would start mid-page)
+\cs_new_protected:Npn \__acroswitch_layer:nnnn #1#2#3#4
+  {
+    \rlap
+      {
+        \begin{ocg}[printocg=ifvisible,listintoolbar=false]{#1}{#2}{#3}
+          \parbox[t]{\linewidth}{\centering #4}
+        \end{ocg}
+      }
+  }
+\cs_generate_variant:Nn \__acroswitch_layer:nnnn { VVVV }
+\cs_new_protected:Npn \__acroswitch_stack_state:n #1
+  {
+    \__acroswitch_set_state:n { #1 - 1 }
+    \__acroswitch_layer:VVVV \l__acroswitch_lname_tl \l__acroswitch_lid_tl \l__acroswitch_vis_tl \l__acroswitch_part_tl
+  }
+\cs_new_protected:Npn \__acroswitch_stack:
+  {
+    \noindent
+    \makebox[\linewidth][l]
+      { \int_step_function:nN { \l__acroswitch_nstates_int } \__acroswitch_stack_state:n }
+  }
+% a state file holds only its table (no \par or \vspace after it); \unskip drops the space its last line end adds, which
+% made a full-width table 2.5pt too wide (lessons.md, 5)
+\cs_new_protected:Npn \__acroswitch_input_state:
+  {
+    \file_if_exist:nTF { \l__acroswitch_path_tl .tex }
+      { \exp_args:NV \input \l__acroswitch_path_tl \unskip }
+      { \msg_error:nnx { acroswitch } { missing-file } { \l__acroswitch_path_tl .tex } }
+  }
+
+% ── the switch ───────────────────────────────────────────────────────────────────────────────────────────────────
+\cs_new_protected:Npn \__acroswitch_finish:
+  {
+    \bool_set_false:N \l__acroswitch_inside_bool
+    % check the label, the menus and the content before drawing anything
+    \exp_args:NnV \regex_match:nnF { \A [A-Za-z]+ \Z } \l__acroswitch_label_tl
+      { \msg_error:nnx { acroswitch } { bad-label } { \tl_to_str:N \l__acroswitch_label_tl } }
+    % a label seen on another page means two switches share it, or the frame has overlays: either way the fields would
+    % share their values; a second pass on the same page (beamer's shrink) is fine
+    \tl_set:Nx \l_tmpb_tl { \int_eval:n { \value{page} } }
+    \exp_args:NNV \prop_get:NnNT \g__acroswitch_used_prop \l__acroswitch_label_tl \l_tmpa_tl
+      {
+        \tl_if_eq:NNF \l_tmpa_tl \l_tmpb_tl
+          { \msg_error:nnxxx { acroswitch } { used-label } { \l__acroswitch_label_tl } { \l_tmpa_tl } { \l_tmpb_tl } }
+      }
+    \exp_args:NNVV \prop_gput:Nnn \g__acroswitch_used_prop \l__acroswitch_label_tl \l_tmpb_tl
+    \int_compare:nNnT { \l__acroswitch_nmenus_int } = { 0 }
+      { \msg_error:nnx { acroswitch } { no-menu } { \l__acroswitch_label_tl } }
+    \int_compare:nNnT { \l__acroswitch_nmenus_int } > { 26 }
+      { \msg_error:nnx { acroswitch } { too-many-menus } { \l__acroswitch_label_tl } }
+    \bool_lazy_and:nnT { \tl_if_empty_p:N \l__acroswitch_files_tl } { \tl_if_empty_p:N \l__acroswitch_body_tl }
+      { \msg_error:nnx { acroswitch } { no-content } { \l__acroswitch_label_tl } }
+    % the number of states: the product of the menus' option counts
+    \int_set:Nn \l__acroswitch_nstates_int { 1 }
+    \int_step_inline:nn { \l__acroswitch_nmenus_int }
+      {
+        \int_set:Nn \l__acroswitch_nstates_int
+          { \l__acroswitch_nstates_int * \seq_count:c { l__acroswitch_keys_ ##1 _seq } }
+      }
+    \int_compare:nNnT { \l__acroswitch_nstates_int } > { \l__acroswitch_maxstates_int }
+      {
+        \msg_warning:nnxxx { acroswitch } { many-states } { \l__acroswitch_label_tl }
+          { \int_use:N \l__acroswitch_nstates_int } { \int_use:N \l__acroswitch_maxstates_int }
+      }
+    \__acroswitch_make_jsL:
+    \par
+    % the header stack, above the menus
+    \tl_if_empty:NF \l__acroswitch_header_tl
+      {
+        \tl_set_eq:NN \l__acroswitch_part_tl \l__acroswitch_header_tl
+        \tl_put_right:Nn \l__acroswitch_part_tl { \par }
+        \__acroswitch_stack: \par \vspace{3pt}
+      }
+    % the content of each state: the body, or the state's file
+    \tl_if_empty:NTF \l__acroswitch_body_tl
+      { \tl_set:Nn \l__acroswitch_part_tl { \__acroswitch_input_state: } }
+      { \tl_set_eq:NN \l__acroswitch_part_tl \l__acroswitch_body_tl }
+    \str_if_eq:VnTF \l__acroswitch_menus_tl { left }
+      {
+        \noindent
+        \begin{minipage}[t]{\l__acroswitch_leftw_tl}
+          \vspace{0pt} \raggedright \__acroswitch_controls:
+        \end{minipage}
+        \hfill
+        \begin{minipage}[t]{ \dim_eval:n { \linewidth - (\l__acroswitch_leftw_tl) - 0.5em } }
+          \vspace{0pt} \__acroswitch_stack:
+        \end{minipage}
+        \par
+      }
+      {
+        { \raggedleft \__acroswitch_controls: \par }
+        \vspace{1pt}
+        \__acroswitch_stack: \par
+      }
+  }

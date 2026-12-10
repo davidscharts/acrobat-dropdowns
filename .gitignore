@@ -1,0 +1,23 @@
+# project-specific notes and old versions stay on this machine
+local/
+_archive_claude/
+
+# LaTeX build files
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.nav
+*.out
+*.snm
+*.toc
+*.synctex.gz
+assets/overleaf_demo/*.pdf
+
+# Python
+__pycache__/
+*.pyc
+
+# packaged copies of this skill
+*.skill
+*.zip

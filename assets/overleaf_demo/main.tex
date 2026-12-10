@@ -1,0 +1,61 @@
+% acroswitch demo: two frames whose content switches by Acrobat dropdowns, on one PDF page each
+% Overleaf: New Project > Upload Project with this folder zipped (acroswitch.sty beside this file), compiler pdfLaTeX,
+%   Recompile once more after the first build; then Download PDF and open it in Adobe Acrobat Reader
+%   (Overleaf's own preview shows only the first option of every menu and does not switch)
+% local: latexmk -pdf main.tex (or pdflatex three times)
+
+\documentclass[10pt,aspectratio=169]{beamer}
+\usetheme{default}
+\setbeamertemplate{navigation symbols}{}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage{acroswitch}   % loads ocgx2; beamer has already loaded hyperref
+
+% a toy bar chart for frame 2: three bars whose heights depend on the two menu keys
+\newcommand{\demochart}[2]{%
+  \edef\demovals{\csname demo-#1-#2\endcsname}%
+  \begin{tikzpicture}[x=1.4cm,y=1.4cm]
+    \draw[gray] (0.4,0)--(3.6,0);
+    \foreach \v [count=\i] in \demovals {%
+      \fill[blue!55] (\i-0.3,0) rectangle (\i+0.3,\v);
+      \node[above,font=\scriptsize] at (\i,\v) {\v};
+      \node[below,font=\scriptsize] at (\i,0) {Group \i};
+    }
+  \end{tikzpicture}}
+\expandafter\def\csname demo-score-short\endcsname{0.8,1.2,0.4}
+\expandafter\def\csname demo-score-long\endcsname{1.1,1.6,0.7}
+\expandafter\def\csname demo-attend-short\endcsname{0.3,0.5,0.2}
+\expandafter\def\csname demo-attend-long\endcsname{0.4,0.9,0.3}
+\expandafter\def\csname demo-dropout-short\endcsname{0.6,0.2,0.9}
+\expandafter\def\csname demo-dropout-long\endcsname{0.5,0.1,1.3}
+
+\begin{document}
+
+% frame 1: menus on top of a table; one file per state, tables/demotab__<sample key>__<SE key>.tex
+\begin{frame}[t]{The program raised test scores in every sample}
+\centering\small
+\begin{acroswitch}{demotab}
+  \asmenu{Sample}{full = Full sample, girls = Girls only, boys = Boys only}
+  \asmenu{Standard errors}{school = Clustered by school, robust = Robust}
+  \asfiles{tables/demotab}
+\end{acroswitch}
+\vfill
+{\footnotesize\raggedright Toy numbers. Pick a sample or a standard error in the menus at the table's top right
+(Adobe Acrobat or Acrobat Reader); the table changes in place.\par}
+\end{frame}
+
+% frame 2: menus in a column at the left, a header line that follows the menus, content drawn from the keys
+\begin{frame}[t]{Effects one and three years after, by outcome}
+\begin{acroswitch}[menus=left, left width=0.22\linewidth]{demofig}
+  \asmenu{Outcome}{score = Test score, attend = Attendance, dropout = Dropout}
+  \asmenu{Period}{short = One year after, long = Three years after}
+  \asheader{\footnotesize\raggedright Outcome: \aslabel{1}; \aslabel{2} the program started.}
+  \asbody{\demochart{\askey{1}}{\askey{2}}}
+\end{acroswitch}
+\vfill
+{\footnotesize\raggedright Toy numbers, standard deviations.\par}
+\end{frame}
+
+\end{document}
